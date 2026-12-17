@@ -608,7 +608,7 @@ export class GameEngine {
     let available = this.filterWithCooldown(approvedQuizzes);
 
     const randomIndex = Math.floor(Math.random() * available.length);
-    this.activeQuiz = available[randomIndex];
+    this.activeQuiz = this.shuffleQuizOptions(available[randomIndex]);
     this.usedQuizIds.add(this.activeQuiz.id);
     this.currentGameQuestionIds.push(this.activeQuiz.id);
 
@@ -640,6 +640,38 @@ export class GameEngine {
       console.log(`[Random Quiz R${this.currentRoundNumber}] 낭독 안전 타이머(${readingDuration + 1500}ms) 도달 -> 즉시 보기 오픈`);
       this.openOptionsAndStartTimer();
     }, readingDuration + 1500);
+  }
+
+  // --- 출제 시 보기 실시간 셔플 (원본 불변, 정답 인덱스 자동 재계산) ---
+  private shuffleQuizOptions(quiz: QuizItem): QuizItem {
+    if (!Array.isArray(quiz.options) || quiz.options.length !== 4) {
+      return { ...quiz };
+    }
+    // 관리자가 추가한 커스텀 문제 중 보기 번호를 직접 지칭하는 보기가 있으면 셔플 생략
+    const positionalOptionRegex = /([1-4]번.*(모두|다|및|과|와)|위(의)?\s*보기|보기\s*모두|모두\s*정답)/;
+    if (quiz.options.some(opt => positionalOptionRegex.test(opt))) {
+      return { ...quiz, options: [...quiz.options] as [string, string, string, string] };
+    }
+
+    const indexed = quiz.options.map((text, idx) => ({
+      text,
+      isCorrect: idx === quiz.answerIndex
+    }));
+
+    // Fisher-Yates 무작위 셔플
+    for (let i = indexed.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [indexed[i], indexed[j]] = [indexed[j], indexed[i]];
+    }
+
+    const newOptions = indexed.map(item => item.text) as [string, string, string, string];
+    const newAnswerIndex = indexed.findIndex(item => item.isCorrect);
+
+    return {
+      ...quiz,
+      options: newOptions,
+      answerIndex: newAnswerIndex >= 0 ? newAnswerIndex : quiz.answerIndex
+    };
   }
 
   // --- 최근 5게임 출제 문제 중복 방지 (쿨다운 아카이브 & 필터링) ---
@@ -714,7 +746,7 @@ export class GameEngine {
     const selected = pool[randomIndex];
     this.usedQuizIds.add(selected.id);
     this.currentGameQuestionIds.push(selected.id);
-    return selected;
+    return this.shuffleQuizOptions(selected);
   }
 
   // --- 라운드 종료 및 정답/탈락 판정 ---
