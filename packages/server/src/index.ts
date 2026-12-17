@@ -108,7 +108,7 @@ for (const ch of CHANNELS) {
     emitForceLobby: () => {
       try { io.to(room).emit('game:force_lobby'); } catch (e) { console.error(e); }
     }
-  });
+  }, ch);
 
   gameEngines.set(ch, engine);
 }
@@ -153,11 +153,11 @@ app.get('/api/health', (req, res) => {
   });
 });
 
-// 2. 문제 목록 조회 API
+// 2. 문제 목록 조회 API (보안: 공개 요청에는 정답 인덱스/해설 제외)
 app.get('/api/quizzes', (req, res) => {
   try {
     const onlyApproved = req.query.approved === 'true';
-    const quizzes = database.getQuizzes(onlyApproved);
+    const quizzes = database.getQuizzes(onlyApproved).map(({ answerIndex, explanation, ...safe }) => safe);
     res.json({ total: quizzes.length, quizzes });
   } catch (err) {
     res.status(500).json({ error: '문제 목록 조회 중 오류 발생' });
@@ -169,7 +169,7 @@ app.get('/api/export-excel', (req, res) => {
   try {
     const gameId = req.query.gameId as string | undefined;
     const channel = req.query.channel as string | undefined;
-    const buffer = database.generateExcelBuffer(gameId);
+    const buffer = database.generateExcelBuffer(gameId, channel);
     const filename = channel ? `quiz_result_${channel}_${Date.now()}.xlsx` : `quiz_result_${Date.now()}.xlsx`;
 
     res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
@@ -254,7 +254,7 @@ function connectTunnel(targetPort: number) {
   try {
     const child = spawn('ssh', [
       '-o', 'StrictHostKeyChecking=no',
-      '-o', 'UserKnownHostsFile=NUL',
+      '-o', `UserKnownHostsFile=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
       '-o', 'ServerAliveInterval=30',
       '-o', 'ServerAliveCountMax=120',
       '-o', 'TCPKeepAlive=yes',
@@ -276,7 +276,7 @@ function connectTunnel(targetPort: number) {
           console.log(`👉 ${publicTunnelUrl}`);
           console.log(`=======================================================`);
           try {
-            io.to(SOCKET_ROOM_MAIN).emit('server:tunnel_updated', publicTunnelUrl);
+            io.emit('server:tunnel_updated', publicTunnelUrl);
           } catch {}
         }
       }

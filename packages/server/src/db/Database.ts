@@ -5,6 +5,7 @@ import * as XLSX from 'xlsx';
 
 export interface GameHistoryRecord {
   gameId: string;
+  channel?: ChannelId;
   startedAt: string;
   endedAt: string;
   totalPlayers: number;
@@ -77,8 +78,8 @@ export class JsonDatabase {
         this.history = (!Array.isArray(parsed) && parsed.history) ? parsed.history : [];
         this.adminPassword = (!Array.isArray(parsed) && parsed.adminPassword) || defaultPw;
         this.channelPasswords = (!Array.isArray(parsed) && parsed.channelPasswords) || {};
-        // 모든 문제의 기본 제한시간을 15초로 동기화
-        this.quizzes.forEach(q => { q.timeLimit = 15; });
+        // 제한시간이 비어있는 문제만 기본 15초로 보정 (관리자 커스텀 제한시간 보존)
+        this.quizzes.forEach(q => { if (!q.timeLimit) q.timeLimit = 15; });
 
         this.saveDatabase();
         return;
@@ -159,6 +160,7 @@ export class JsonDatabase {
   public saveGameRecord(state: GameState) {
     const record: GameHistoryRecord = {
       gameId: state.gameId,
+      channel: state.channel,
       startedAt: state.gameStartedAt ? new Date(state.gameStartedAt).toLocaleString('ko-KR') : '-',
       endedAt: state.gameEndedAt ? new Date(state.gameEndedAt).toLocaleString('ko-KR') : new Date().toLocaleString('ko-KR'),
       totalPlayers: state.players.length,
@@ -183,14 +185,20 @@ export class JsonDatabase {
     return this.history;
   }
 
-  public generateExcelBuffer(gameId?: string): Buffer {
+  public generateExcelBuffer(gameId?: string, channel?: string): Buffer {
     const wb = XLSX.utils.book_new();
+    const targetCh = channel ? normalizeChannel(channel) : undefined;
+    const channelHistory = targetCh
+      ? this.history.filter(h => h.channel === targetCh)
+      : this.history;
+    const effectiveHistory = channelHistory.length > 0 ? channelHistory : this.history;
 
     // 1. 게임 요약 시트
-    const summaryData = this.history
+    const summaryData = effectiveHistory
       .filter(h => !gameId || h.gameId === gameId)
       .map(h => ({
         '게임 ID': h.gameId,
+        '채널': h.channel ? h.channel.toUpperCase() : '-',
         '시작 일시': h.startedAt,
         '종료 일시': h.endedAt,
         '총 참가자 수': h.totalPlayers,
@@ -203,9 +211,11 @@ export class JsonDatabase {
     XLSX.utils.book_append_sheet(wb, wsSummary, '게임 요약');
 
     // 2. 최근 게임 참가자 상세 시트
-    const targetGame = gameId ? this.history.find(h => h.gameId === gameId) : this.history[0];
+    const targetGame = gameId
+      ? effectiveHistory.find(h => h.gameId === gameId)
+      : effectiveHistory[0];
     if (targetGame) {
-      const participantData = targetGame.participants
+      const participantData = [...targetGame.participants]
         .sort((a, b) => b.score - a.score)
         .map((p, idx) => ({
           '순위': idx + 1,

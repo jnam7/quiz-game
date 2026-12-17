@@ -202,6 +202,7 @@ export interface ClientToServerEvents {
     callback: (res: { success: boolean; message?: string }) => void
   ) => void;
   'admin:start_game': (callback?: (res: { success: boolean }) => void) => void;
+  'admin:next_round': () => void;
   'admin:pause_game': () => void;
   'admin:resume_game': () => void;
   'admin:skip_round': () => void;
@@ -217,6 +218,7 @@ export interface ClientToServerEvents {
   'admin:change_audio_settings': (settings: { ttsEnabled?: boolean; bgmVolume?: number; isMuted?: boolean; bgmEnabled?: boolean; tickVolume?: number }, callback?: (res: { success: boolean }) => void) => void;
   'admin:chat_clear': (callback?: (res: { success: boolean }) => void) => void;
   'admin:update_settings': (settings: Partial<GameSettings>) => void;
+  'admin:quiz:list': (callback: (res: { success: boolean; quizzes?: QuizItem[]; message?: string }) => void) => void;
   'admin:quiz:add': (quiz: Omit<QuizItem, 'id'>, callback: (res: { success: boolean; quiz?: QuizItem }) => void) => void;
   'admin:quiz:update': (quiz: QuizItem, callback: (res: { success: boolean }) => void) => void;
   'admin:quiz:delete': (id: string | number, callback: (res: { success: boolean }) => void) => void;

@@ -21,6 +21,29 @@ if (!fs.existsSync(outDir)) {
   fs.mkdirSync(outDir, { recursive: true });
 }
 
+// 결정적 난수 생성기 (재현 가능한 균등 정답 분포용)
+function createRng(seedStr) {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < seedStr.length; i++) {
+    h ^= seedStr.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return function () {
+    h += 0x6D2B79F5;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t ^= t + Math.imul(t ^ (t >>> 7), 61 | t);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function shuffleInPlace(arr, rng) {
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
 const seenIds = new Set();
 let allQuestions = [];
 
@@ -36,17 +59,39 @@ for (const cat of categories) {
     process.exit(1);
   }
 
-  const list = rawList.map(item => ({
-    id: item.id,
-    question: item.question || item.q,
-    options: item.options || item.opts,
-    answerIndex: typeof item.answerIndex === 'number' ? item.answerIndex : (typeof item.answer === 'number' ? item.answer : (typeof item.a === 'number' ? item.a : 0)),
-    category: item.category || cat.categoryName,
-    difficulty: item.difficulty || 'medium',
-    explanation: item.explanation || item.exp || '',
-    timeLimit: item.timeLimit || 15,
-    isApproved: item.isApproved !== undefined ? item.isApproved : (item.approved !== undefined ? item.approved : true)
-  }));
+  // 카테고리별 1~4번 정답 분포를 정확히 25개씩 균등 배정 후 셔플
+  const catRng = createRng(`cat_balance_${cat.file}`);
+  const targetSlots = [];
+  for (let i = 0; i < 100; i++) targetSlots.push(i % 4);
+  shuffleInPlace(targetSlots, catRng);
+
+  const list = rawList.map((item, idx) => {
+    const origOptions = [...(item.options || item.opts)];
+    const origAnswerIdx = typeof item.answerIndex === 'number'
+      ? item.answerIndex
+      : (typeof item.answer === 'number' ? item.answer : (typeof item.a === 'number' ? item.a : 0));
+
+    const correctOption = origOptions[origAnswerIdx];
+    const distractors = origOptions.filter((_, i) => i !== origAnswerIdx);
+    const qRng = createRng(`q_shuffle_${item.id}`);
+    shuffleInPlace(distractors, qRng);
+
+    const newAnswerIdx = targetSlots[idx];
+    const newOptions = [...distractors];
+    newOptions.splice(newAnswerIdx, 0, correctOption);
+
+    return {
+      id: item.id,
+      question: item.question || item.q,
+      options: newOptions,
+      answerIndex: newAnswerIdx,
+      category: item.category || cat.categoryName,
+      difficulty: item.difficulty || 'medium',
+      explanation: item.explanation || item.exp || '',
+      timeLimit: item.timeLimit || 15,
+      isApproved: item.isApproved !== undefined ? item.isApproved : (item.approved !== undefined ? item.approved : true)
+    };
+  });
 
   for (const q of list) {
     if (seenIds.has(q.id)) {
@@ -100,5 +145,25 @@ if (!fs.existsSync(serverDbDir)) {
   fs.mkdirSync(serverDbDir, { recursive: true });
 }
 const serverDbPath = path.join(serverDbDir, 'quiz_database.json');
-fs.writeFileSync(serverDbPath, JSON.stringify(allQuestions, null, 2), 'utf-8');
+let existingMeta = { history: [], adminPassword: 'admin123', channelPasswords: {} };
+if (fs.existsSync(serverDbPath)) {
+  try {
+    const existing = JSON.parse(fs.readFileSync(serverDbPath, 'utf-8'));
+    if (existing && !Array.isArray(existing)) {
+      existingMeta = {
+        history: existing.history || [],
+        adminPassword: existing.adminPassword || 'admin123',
+        channelPasswords: existing.channelPasswords || {}
+      };
+    }
+  } catch {}
+}
+const dbPayload = {
+  quizzes: allQuestions,
+  history: existingMeta.history,
+  adminPassword: existingMeta.adminPassword,
+  channelPasswords: existingMeta.channelPasswords,
+  updatedAt: new Date().toISOString()
+};
+fs.writeFileSync(serverDbPath, JSON.stringify(dbPayload, null, 2), 'utf-8');
 console.log(`Updated ${serverDbPath} with ${allQuestions.length} questions`);

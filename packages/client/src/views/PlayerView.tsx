@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { GameState, Player, RoundInfo, RoundResult, ChatMessage, ChannelId, CHANNEL_NAMES } from '@quiz/shared';
+import { GameState, Player, RoundInfo, RoundResult, ChatMessage, ChannelId, CHANNEL_NAMES, normalizeChannel } from '@quiz/shared';
 import { socket } from '../socket';
 import { soundEngine } from '../utils/sound';
 
@@ -21,10 +21,14 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
     try {
       const parsed = JSON.parse(raw);
       if (parsed && (parsed.playerId || parsed.token)) {
+        const storedCh = parsed.channel ? normalizeChannel(parsed.channel) : currentChannel;
+        if (storedCh !== currentChannel) {
+          return null;
+        }
         return {
           playerId: parsed.playerId || parsed.token,
           nickname: parsed.nickname || '',
-          channel: parsed.channel || currentChannel
+          channel: storedCh
         };
       }
     } catch {}
@@ -109,6 +113,8 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
   }, [gameState.status, roundInfo]);
 
   // 1. 로컬 스토리지 세션으로 자동 재접속/상태 복구 및 소켓 재연결 시 자동 재등록
+  const isAttemptingFallbackRef = useRef<boolean>(false);
+
   const restorePlayerSession = () => {
     const session = getStoredSession();
     const savedToken = session?.playerId || getSavedToken();
@@ -118,6 +124,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
     }
 
     setIsReconnecting(true);
+    isAttemptingFallbackRef.current = true;
 
     // 1. 서버 player:reconnect 호출
     socket.emit('player:reconnect', {
@@ -125,6 +132,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
       channel: currentChannel
     }, (res) => {
       if (res && res.success && res.player) {
+        isAttemptingFallbackRef.current = false;
         setPlayer(res.player);
         setIsReconnecting(false);
         // 답안 선택 복원
@@ -145,6 +153,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
         // player:reconnect 실패 시 legacy player:join 시도 (이전 토큰으로 복구)
         const savedNick = session?.nickname || localStorage.getItem('quiz_survival_player_nickname') || '';
         socket.emit('player:join', { nickname: savedNick, token: savedToken }, (joinRes) => {
+          isAttemptingFallbackRef.current = false;
           if (joinRes && joinRes.success && joinRes.player) {
             setPlayer(joinRes.player);
             setIsReconnecting(false);
@@ -162,8 +171,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
             if (currentChannel === 'ch1') localStorage.setItem('quiz_survival_player_token', joinRes.player.token);
             localStorage.setItem('quiz_survival_player_nickname', joinRes.player.nickname);
           } else {
-            // 완전히 만료된 세션인 경우에만 초기화
-            localStorage.removeItem(SESSION_KEY);
+            // 완전히 만료된 세션인 경우에만 초기화 (현재 채널 세션인 경우에만 삭제)
+            const curSession = getStoredSession();
+            if (curSession) localStorage.removeItem(SESSION_KEY);
             localStorage.removeItem(TOKEN_KEY);
             if (currentChannel === 'ch1') localStorage.removeItem('quiz_survival_player_token');
             setPlayer(null);
@@ -299,7 +309,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
     };
 
     const handleReconnectFailed = () => {
-      localStorage.removeItem(SESSION_KEY);
+      // restorePlayerSession 콜백에서 legacy fallback 진행 중일 때는 조기 삭제 방지
+      if (isAttemptingFallbackRef.current) return;
+      const curSession = getStoredSession();
+      if (curSession) localStorage.removeItem(SESSION_KEY);
       localStorage.removeItem(TOKEN_KEY);
       if (currentChannel === 'ch1') localStorage.removeItem('quiz_survival_player_token');
       setPlayer(null);
@@ -488,6 +501,10 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
       if (res.success && res.player) {
         setPlayer(res.player);
         localStorage.setItem('quiz_survival_player_nickname', res.player.nickname);
+        const curSession = getStoredSession();
+        if (curSession) {
+          localStorage.setItem(SESSION_KEY, JSON.stringify({ ...curSession, nickname: res.player.nickname }));
+        }
         setIsEditingNickname(false);
       } else {
         setEditNickError(res.message || '닉네임 변경에 실패했습니다.');
@@ -575,7 +592,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
               placeholder="참가자 이름(닉네임) 입력"
               value={nicknameInput}
               onChange={(e) => setNicknameInput(e.target.value)}
-              maxLength={10}
+              maxLength={12}
               style={{
                 width: '100%',
                 padding: '16px',
@@ -618,7 +635,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
           <div style={{ marginTop: '24px', paddingTop: '16px', borderTop: '1px solid #1e293b' }}>
             <button
               type="button"
-              onClick={() => window.open('/admin', '_blank')}
+              onClick={() => window.open(`/admin?ch=${currentChannel.replace('ch', '')}`, '_blank')}
               style={{
                 background: '#0f172a',
                 border: '1px solid #334155',
@@ -713,7 +730,7 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
           </button>
           <button
             type="button"
-            onClick={() => window.open('/admin', '_blank')}
+            onClick={() => window.open(`/admin?ch=${currentChannel.replace('ch', '')}`, '_blank')}
             style={{
               background: 'transparent',
               border: 'none',
@@ -823,6 +840,24 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
 
   const inRoundContent = (
     <div style={{ display: 'flex', flexDirection: 'column', width: '100%', flex: 1 }}>
+      {/* ⏸️ 관리자 일시정지 배너 */}
+      {gameState.status === 'PAUSED' && (
+        <div style={{
+          background: 'rgba(245, 158, 11, 0.2)',
+          border: '1.5px solid #f59e0b',
+          borderRadius: '10px',
+          padding: '8px 12px',
+          marginBottom: '8px',
+          textAlign: 'center',
+          color: '#fde047',
+          fontSize: '0.88rem',
+          fontWeight: 800,
+          flexShrink: 0
+        }}>
+          ⏸️ 관리자가 게임을 일시정지했습니다. 재개될 때까지 잠시 기다려주세요.
+        </div>
+      )}
+
       {/* 👁️ 관전자 모드 상단 고정 배너 */}
       {!player.isAlive && (
         <div style={{

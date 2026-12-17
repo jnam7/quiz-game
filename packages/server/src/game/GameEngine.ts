@@ -1,4 +1,5 @@
 import {
+  ChannelId,
   GameState,
   GameStatus,
   GameSettings,
@@ -21,6 +22,7 @@ import { v4 as uuidv4 } from 'uuid';
 
 export class GameEngine {
   private db: JsonDatabase;
+  private channel?: ChannelId;
   private gameId: string;
   private status: GameStatus = 'WAITING';
   private currentRoundNumber = 0;
@@ -30,6 +32,8 @@ export class GameEngine {
   private roundTimeoutTimer: NodeJS.Timeout | null = null;
   private readingTimeoutTimer: NodeJS.Timeout | null = null;
   private countdownTimer: NodeJS.Timeout | null = null;
+  private resultDisplayTimer: NodeJS.Timeout | null = null;
+  private allAnsweredFinishTimer: NodeJS.Timeout | null = null;
   private pausedTimeRemaining = 0;
 
   private players: Map<string, Player> = new Map(); // key: token
@@ -68,9 +72,11 @@ export class GameEngine {
       emitStartingCountdown: (secondsLeft: number) => void;
       emitPlayerAnswered: (token: string, count: number, totalAlive: number) => void;
       emitForceLobby?: () => void;
-    }
+    },
+    channel?: ChannelId
   ) {
     this.db = db;
+    this.channel = channel;
     this.gameId = `GAME_${Date.now()}`;
     this.emitStateSync = callbacks.emitStateSync;
     this.emitPlaySound = callbacks.emitPlaySound;
@@ -364,13 +370,16 @@ export class GameEngine {
       const targetSurvivors = onlineSurvivors.length > 0 ? onlineSurvivors : survivors;
       const allAnswered = targetSurvivors.length > 0 && targetSurvivors.every(p => p.selectedAnswer !== undefined);
 
-      if (allAnswered) {
+      if (allAnswered && !this.allAnsweredFinishTimer) {
         console.log(`[All Participants Answered] 참여자 전원(${answeredCount}/${targetSurvivors.length}명) 선택 완료 -> 즉시 정답 확인으로 전환`);
         if (this.roundTimeoutTimer) {
           clearTimeout(this.roundTimeoutTimer);
           this.roundTimeoutTimer = null;
         }
-        setTimeout(() => this.finishRound(), 150);
+        this.allAnsweredFinishTimer = setTimeout(() => {
+          this.allAnsweredFinishTimer = null;
+          this.finishRound();
+        }, 150);
       }
     } else {
       console.log(`[Spectator Answer] 관전자 ${player.nickname} 연습 답안 제출 (보기 ${answerIndex + 1})`);
@@ -386,14 +395,7 @@ export class GameEngine {
     // 이전 게임에서 출제된 문제들을 5게임 쿨다운 이력으로 아카이빙
     this.archiveCurrentGameQuestions();
 
-    if (this.roundTimeoutTimer) {
-      clearTimeout(this.roundTimeoutTimer);
-      this.roundTimeoutTimer = null;
-    }
-    if (this.countdownTimer) {
-      clearInterval(this.countdownTimer);
-      this.countdownTimer = null;
-    }
+    this.clearAllTimers();
 
     this.gameId = `GAME_${Date.now()}`;
     this.status = 'STARTING';
@@ -455,14 +457,7 @@ export class GameEngine {
       return;
     }
 
-    if (this.roundTimeoutTimer) {
-      clearTimeout(this.roundTimeoutTimer);
-      this.roundTimeoutTimer = null;
-    }
-    if (this.readingTimeoutTimer) {
-      clearTimeout(this.readingTimeoutTimer);
-      this.readingTimeoutTimer = null;
-    }
+    this.clearAllTimers();
 
     this.currentRoundNumber++;
     this.status = 'QUESTION_READING';
@@ -591,14 +586,7 @@ export class GameEngine {
       }
     }
 
-    if (this.roundTimeoutTimer) {
-      clearTimeout(this.roundTimeoutTimer);
-      this.roundTimeoutTimer = null;
-    }
-    if (this.readingTimeoutTimer) {
-      clearTimeout(this.readingTimeoutTimer);
-      this.readingTimeoutTimer = null;
-    }
+    this.clearAllTimers();
 
     this.currentRoundNumber++;
     this.status = 'QUESTION_READING';
@@ -728,14 +716,7 @@ export class GameEngine {
     if ((this.status !== 'IN_ROUND' && this.status !== 'QUESTION_READING') || !this.activeQuiz) return;
     this.status = 'ROUND_RESULT';
 
-    if (this.readingTimeoutTimer) {
-      clearTimeout(this.readingTimeoutTimer);
-      this.readingTimeoutTimer = null;
-    }
-    if (this.roundTimeoutTimer) {
-      clearTimeout(this.roundTimeoutTimer);
-      this.roundTimeoutTimer = null;
-    }
+    this.clearAllTimers();
 
     const quiz = this.activeQuiz;
     const eliminatedPlayers: Array<{ nickname: string; reason: string }> = [];
@@ -792,8 +773,9 @@ export class GameEngine {
     this.emitPlaySound(eliminatedPlayers.length > 0 ? 'ELIMINATED' : 'CORRECT');
     this.syncState();
 
-    // 다음 분기 결정
-    setTimeout(() => {
+    // 다음 분기 결정 (타이머 추적하여 리셋/스킵 시 중복 실행 방지)
+    this.resultDisplayTimer = setTimeout(() => {
+      this.resultDisplayTimer = null;
       if (this.status !== 'ROUND_RESULT') return; // 관리자 일시정지 등 대비
 
       // 1. 단 1명만 생존한 경우 -> 우승
@@ -819,18 +801,7 @@ export class GameEngine {
     this.status = 'GAME_OVER';
     this.gameEndedAt = Date.now();
 
-    if (this.readingTimeoutTimer) {
-      clearTimeout(this.readingTimeoutTimer);
-      this.readingTimeoutTimer = null;
-    }
-    if (this.roundTimeoutTimer) {
-      clearTimeout(this.roundTimeoutTimer);
-      this.roundTimeoutTimer = null;
-    }
-    if (this.countdownTimer) {
-      clearInterval(this.countdownTimer);
-      this.countdownTimer = null;
-    }
+    this.clearAllTimers();
 
     if (winner) {
       this.emitPlaySound('WINNER_FANFARE');
@@ -850,18 +821,36 @@ export class GameEngine {
     console.log(`===============================================`);
   }
 
+  private clearAllTimers() {
+    if (this.readingTimeoutTimer) {
+      clearTimeout(this.readingTimeoutTimer);
+      this.readingTimeoutTimer = null;
+    }
+    if (this.roundTimeoutTimer) {
+      clearTimeout(this.roundTimeoutTimer);
+      this.roundTimeoutTimer = null;
+    }
+    if (this.countdownTimer) {
+      clearInterval(this.countdownTimer);
+      this.countdownTimer = null;
+    }
+    if (this.resultDisplayTimer) {
+      clearTimeout(this.resultDisplayTimer);
+      this.resultDisplayTimer = null;
+    }
+    if (this.allAnsweredFinishTimer) {
+      clearTimeout(this.allAnsweredFinishTimer);
+      this.allAnsweredFinishTimer = null;
+    }
+  }
+
   // --- 관리자 제어 기능 ---
   public pauseGame() {
     if (this.status === 'IN_ROUND' || this.status === 'QUESTION_READING') {
-      if (this.readingTimeoutTimer) {
-        clearTimeout(this.readingTimeoutTimer);
-        this.readingTimeoutTimer = null;
-      }
-      if (this.roundTimeoutTimer) {
-        clearTimeout(this.roundTimeoutTimer);
-        this.roundTimeoutTimer = null;
-      }
-      this.pausedTimeRemaining = this.status === 'IN_ROUND' ? Math.max(0, this.roundEndTime - Date.now()) : 15000;
+      const wasInRound = this.status === 'IN_ROUND';
+      this.clearAllTimers();
+      const defaultLimitMs = (this.settings.questionTimeLimit || 15) * 1000;
+      this.pausedTimeRemaining = wasInRound ? Math.max(0, this.roundEndTime - Date.now()) : defaultLimitMs;
       this.status = 'PAUSED';
       this.syncState();
     }
@@ -926,18 +915,7 @@ export class GameEngine {
 
   public resetGame() {
     this.archiveCurrentGameQuestions();
-    if (this.readingTimeoutTimer) {
-      clearTimeout(this.readingTimeoutTimer);
-      this.readingTimeoutTimer = null;
-    }
-    if (this.roundTimeoutTimer) {
-      clearTimeout(this.roundTimeoutTimer);
-      this.roundTimeoutTimer = null;
-    }
-    if (this.countdownTimer) {
-      clearInterval(this.countdownTimer);
-      this.countdownTimer = null;
-    }
+    this.clearAllTimers();
 
     this.gameId = `GAME_${Date.now()}`;
     this.status = 'WAITING';
@@ -1066,6 +1044,7 @@ export class GameEngine {
     const winner = this.status === 'GAME_OVER' && survivors.length === 1 ? survivors[0] : undefined;
 
     return {
+      channel: this.channel,
       gameId: this.gameId,
       status: this.status,
       currentRound: this.currentRoundNumber,

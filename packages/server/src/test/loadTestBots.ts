@@ -65,7 +65,7 @@ async function runLoadTest() {
     // 라운드 출제 이벤트 수신 시 답변 자동 제출 시뮬레이션
     socket.on('game:round_started', (roundInfo: RoundInfo) => {
       currentRound = roundInfo.roundNumber;
-      if (!bot.isAlive) return;
+      if (!bot.isAlive || roundInfo.isReading) return;
 
       // 0.5초 ~ 3.5초 사이에 랜덤하게 답변 제출
       const delayMs = 500 + Math.random() * 3000;

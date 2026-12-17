@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   GameState,
   QuizItem,
@@ -32,6 +32,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
   const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
   const [allowedChannels, setAllowedChannels] = useState<ChannelId[]>([]);
   const [allChannelsSummary, setAllChannelsSummary] = useState<Record<ChannelId, ChannelSummary> | null>(null);
+  const authCredsRef = useRef<{ password: string; channel: ChannelId } | null>(null);
 
   const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth <= 768 : false));
 
@@ -41,6 +42,28 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
       setSelectedLoginChannel(channel);
     }
   }, [channel]);
+
+  // 소켓 재연결 시 관리자 인증 및 채널 룸 자동 복구
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const handleSocketReconnect = () => {
+      const creds = authCredsRef.current;
+      if (!creds) return;
+      socket.emit('channel:join', { channel: activeChannel });
+      socket.emit('admin:auth', { password: creds.password, channel: activeChannel }, (res) => {
+        if (!res?.success) {
+          setIsAuthenticated(false);
+          authCredsRef.current = null;
+        }
+      });
+    };
+
+    socket.on('connect', handleSocketReconnect);
+    return () => {
+      socket.off('connect', handleSocketReconnect);
+    };
+  }, [isAuthenticated, activeChannel]);
 
   // 마스터 관리자일 경우 전체 5개 채널 상태 주기적 동기화
   useEffect(() => {
@@ -62,8 +85,14 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
   // 마스터 관리자 채널 전환 핸들러
   const handleSwitchChannel = (newCh: ChannelId) => {
     setActiveChannel(newCh);
-    onChannelChange?.(newCh);
-    socket.emit('channel:join', { channel: newCh });
+    if (authCredsRef.current) {
+      authCredsRef.current = { ...authCredsRef.current, channel: newCh };
+    }
+    if (onChannelChange) {
+      onChannelChange(newCh);
+    } else {
+      socket.emit('channel:join', { channel: newCh });
+    }
   };
 
   useEffect(() => {
@@ -80,9 +109,15 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
   const [serverIp, setServerIp] = useState('');
   const [publicUrl, setPublicUrl] = useState('');
   const [serverInfo, setServerInfo] = useState<{ localIp: string; clientPort: number; serverPort: number; publicUrl?: string | null } | null>(null);
-  const [qrSession, setQrSession] = useState<string>('');
+  const [qrSession, setQrSession] = useState<string>(gameState.qrSessionToken || '');
 
-  // 직전/현재 경기 결과 스냅샷
+  useEffect(() => {
+    setQrSession(gameState.qrSessionToken || '');
+  }, [gameState.qrSessionToken, activeChannel]);
+
+  const lastResultStorageKey = `quiz_admin_last_result_${activeChannel}`;
+
+  // 직전/현재 경기 결과 스냅샷 (채널별 독립 보관)
   const [persistedGameResult, setPersistedGameResult] = useState<{
     gameId: string;
     endedAt: string;
@@ -91,12 +126,21 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
     rankings: RankedPlayer[];
   } | null>(() => {
     try {
-      const saved = localStorage.getItem('quiz_admin_last_result');
+      const saved = localStorage.getItem(`quiz_admin_last_result_${currentParamChannel}`) || localStorage.getItem('quiz_admin_last_result');
       return saved ? JSON.parse(saved) : null;
     } catch {
       return null;
     }
   });
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem(lastResultStorageKey);
+      setPersistedGameResult(saved ? JSON.parse(saved) : null);
+    } catch {
+      setPersistedGameResult(null);
+    }
+  }, [lastResultStorageKey]);
   const [showSavedResultModal, setShowSavedResultModal] = useState(false);
   const [showEmergencyModal, setShowEmergencyModal] = useState(false);
   const [rankingSearchTerm, setRankingSearchTerm] = useState('');
@@ -203,7 +247,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
     timeLimit: number;
   }>({
     question: '',
-    category: '일반 상식',
+    category: '일반상식',
     options: ['', '', '', ''],
     answerIndex: 0,
     explanation: '',
@@ -246,10 +290,11 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
   }, [activeQrUrl]);
 
   const loadQuizzes = () => {
-    fetch('/api/quizzes')
-      .then(res => res.json())
-      .then(data => setQuizzes(data.quizzes || []))
-      .catch(console.error);
+    socket.emit('admin:quiz:list', (res) => {
+      if (res?.success && res.quizzes) {
+        setQuizzes(res.quizzes);
+      }
+    });
   };
 
   useEffect(() => {
@@ -266,7 +311,6 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
 
     fetchInfo();
     const t = setTimeout(fetchInfo, 3000);
-    loadQuizzes();
 
     const handleTunnelUpdated = (newPublicUrl: string) => {
       setPublicUrl(newPublicUrl);
@@ -297,10 +341,10 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
       };
       setPersistedGameResult(snap);
       try {
-        localStorage.setItem('quiz_admin_last_result', JSON.stringify(snap));
+        localStorage.setItem(lastResultStorageKey, JSON.stringify(snap));
       } catch {}
     }
-  }, [gameState.status, gameState.topRankings, gameState.gameId, gameState.winner, gameState.isDraw]);
+  }, [gameState.status, gameState.topRankings, gameState.gameId, gameState.winner, gameState.isDraw, lastResultStorageKey]);
 
   const handleLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -315,6 +359,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
       channel: selectedLoginChannel
     }, (res) => {
       if (res.success) {
+        authCredsRef.current = { password: passwordInput.trim(), channel: selectedLoginChannel };
         setIsAuthenticated(true);
         setAuthError('');
         setAdminRole(res.role || 'CHANNEL');
@@ -334,6 +379,8 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
     });
   };
 
+  const handleNextRound = () => socket.emit('admin:next_round');
+
   const handlePause = () => socket.emit('admin:pause_game');
   const handleResume = () => socket.emit('admin:resume_game');
   const handleSkip = () => socket.emit('admin:skip_round');
@@ -350,7 +397,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
         rankings: gameState.topRankings
       };
       setPersistedGameResult(snap);
-      try { localStorage.setItem('quiz_admin_last_result', JSON.stringify(snap)); } catch {}
+      try { localStorage.setItem(lastResultStorageKey, JSON.stringify(snap)); } catch {}
     }
     socket.emit('admin:move_to_lobby', (res) => {
       if (res?.success) {
@@ -370,7 +417,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
           rankings: gameState.topRankings
         };
         setPersistedGameResult(snap);
-        try { localStorage.setItem('quiz_admin_last_result', JSON.stringify(snap)); } catch {}
+        try { localStorage.setItem(lastResultStorageKey, JSON.stringify(snap)); } catch {}
       }
       socket.emit('admin:reset_game');
     }
@@ -465,7 +512,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
         alert('문제가 성공적으로 등록되었습니다.');
         setNewQuiz({
           question: '',
-          category: '일반 상식',
+          category: '일반상식',
           options: ['', '', '', ''],
           answerIndex: 0,
           explanation: '',
@@ -514,6 +561,9 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
       newPassword: newPwInput.trim()
     }, (res) => {
       if (res.success) {
+        if (authCredsRef.current) {
+          authCredsRef.current = { ...authCredsRef.current, password: newPwInput.trim() };
+        }
         setPwChangeSuccess(res.message || '비밀번호가 성공적으로 변경되었습니다.');
         setCurrentPwInput('');
         setNewPwInput('');
@@ -1288,7 +1338,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ gameState, channel, onChan
             {gameState.status === 'ROUND_RESULT' && (
               <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '2fr 1fr', gap: '10px' }}>
                 <button
-                  onClick={handleStartGame}
+                  onClick={handleNextRound}
                   style={{
                     minHeight: '52px',
                     background: 'linear-gradient(135deg, #4f46e5, #6366f1)',

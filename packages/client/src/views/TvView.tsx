@@ -51,6 +51,16 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
 
   const [roundInfo, setRoundInfo] = useState<RoundInfo | undefined>(gameState.currentRoundInfo);
   const [roundResult, setRoundResult] = useState<RoundResult | undefined>(gameState.lastRoundResult);
+
+  // gameState 동기화 (새로고침, 늦은 오픈, 일시정지 해제 시 최신 문제/타이머 즉시 복원)
+  useEffect(() => {
+    if (gameState.currentRoundInfo) {
+      setRoundInfo(gameState.currentRoundInfo);
+    }
+    if (gameState.lastRoundResult) {
+      setRoundResult(gameState.lastRoundResult);
+    }
+  }, [gameState.currentRoundInfo, gameState.lastRoundResult]);
   const [countdown, setCountdown] = useState<number | null>(null);
   const [qrCodeUrl, setQrCodeUrl] = useState<string>('');
   const [joinUrlText, setJoinUrlText] = useState<string>('');
@@ -108,14 +118,23 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
     }
   };
 
-  // 최초 사용자 클릭/터치/키 입력 시 Web Audio 및 브라우저 오디오 정책 잠금 해제
+  // 최초 사용자 클릭/터치/키 입력 시 1회만 오디오 정책 잠금 해제 (이후 클릭 시 BGM 초기화 방지)
+  const audioUnlockedRef = useRef<boolean>(false);
+  const statusRef = useRef(gameState.status);
+  statusRef.current = gameState.status;
+
   useEffect(() => {
+    if (audioUnlockedRef.current) return;
     const unlockAudio = () => {
+      audioUnlockedRef.current = true;
       soundEngine.enable();
       setSoundEnabled(true);
-      if (gameState.status === 'IN_ROUND') {
+      if (statusRef.current === 'IN_ROUND' && bgmAudioRef.current && bgmAudioRef.current.paused) {
         playBgm();
       }
+      window.removeEventListener('click', unlockAudio);
+      window.removeEventListener('keydown', unlockAudio);
+      window.removeEventListener('touchstart', unlockAudio);
     };
     window.addEventListener('click', unlockAudio);
     window.addEventListener('keydown', unlockAudio);
@@ -125,7 +144,7 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
       window.removeEventListener('keydown', unlockAudio);
       window.removeEventListener('touchstart', unlockAudio);
     };
-  }, [gameState.status]);
+  }, []);
 
   useEffect(() => {
     if (gameState.settings.bgmVolume !== undefined) {
@@ -230,7 +249,10 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
       clearTimeout(t1);
       clearTimeout(t2);
     };
-  }, [qrMode, qrSession]);
+  }, [qrMode, qrSession, chNum]);
+
+  const qrParamsRef = useRef({ qrMode, chNum, qrSession });
+  qrParamsRef.current = { qrMode, chNum, qrSession };
 
   // 소켓 이벤트
   useEffect(() => {
@@ -254,7 +276,6 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
 
     const handleStarting = (sec: number) => {
       setCountdown(sec);
-      soundEngine.play('COUNTDOWN_TICK');
     };
 
     const handleWinner = (winner?: Player) => {
@@ -264,7 +285,6 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
           spread: 100,
           origin: { y: 0.6 }
         });
-        soundEngine.play('WINNER_FANFARE');
       }
     };
 
@@ -281,11 +301,12 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
     };
 
     const handleTunnelUpdated = (newPublicUrl: string) => {
-      if (qrMode === 'EXTERNAL' && newPublicUrl) {
+      const { qrMode: curMode, chNum: curChNum, qrSession: curSession } = qrParamsRef.current;
+      if (curMode === 'EXTERNAL' && newPublicUrl) {
         let targetUrl = newPublicUrl;
-        targetUrl += (targetUrl.includes('?') ? '&' : '?') + `ch=${chNum}`;
-        if (qrSession) {
-          targetUrl += `&session=${qrSession}`;
+        targetUrl += (targetUrl.includes('?') ? '&' : '?') + `ch=${curChNum}`;
+        if (curSession) {
+          targetUrl += `&session=${curSession}`;
         }
         setJoinUrlText(targetUrl);
         QRCode.toDataURL(targetUrl, { width: 320, margin: 2, color: { dark: '#ffffff', light: '#00000000' } })
@@ -379,8 +400,10 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
       const readingStartTime = Date.now();
 
       let hasOpened = false;
+      let isCancelled = false;
+      let delayTimer: ReturnType<typeof setTimeout> | null = null;
       const triggerOpenOptions = () => {
-        if (hasOpened) return;
+        if (hasOpened || isCancelled) return;
         hasOpened = true;
         socket.emit('round:open_options');
       };
@@ -401,22 +424,24 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
 
         // TTS 낭독 종료 시: 글자 수 비례 최소 낭독 시간(readingDelay)을 반드시 보장
         utterance.onend = () => {
+          if (isCancelled) return;
           console.log('[TV TTS] 문제 음성 낭독 종료');
           const elapsed = Date.now() - readingStartTime;
           const waitRemaining = Math.max(0, readingDelay - elapsed);
           if (waitRemaining > 0) {
             console.log(`[TV TTS] 최소 낭독 대기 시간(${readingDelay}ms) 유지를 위해 ${waitRemaining}ms 추가 대기`);
-            setTimeout(triggerOpenOptions, waitRemaining);
+            delayTimer = setTimeout(triggerOpenOptions, waitRemaining);
           } else {
             triggerOpenOptions();
           }
         };
 
         utterance.onerror = (e) => {
+          if (isCancelled) return;
           console.error('[TV TTS Error]:', e);
           const elapsed = Date.now() - readingStartTime;
           const waitRemaining = Math.max(0, readingDelay - elapsed);
-          setTimeout(triggerOpenOptions, waitRemaining);
+          delayTimer = setTimeout(triggerOpenOptions, waitRemaining);
         };
 
         window.speechSynthesis.speak(utterance);
@@ -428,7 +453,9 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
         }, readingDelay + 1200);
 
         return () => {
+          isCancelled = true;
           clearTimeout(fallbackTimer);
+          if (delayTimer) clearTimeout(delayTimer);
           if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
             window.speechSynthesis.cancel();
           }
@@ -439,7 +466,10 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
           console.log(`[TV No-TTS] 글자 수 비례 동적 딜레이(${readingDelay}ms) 완료 -> 보기 오픈 요청`);
           triggerOpenOptions();
         }, readingDelay);
-        return () => clearTimeout(timer);
+        return () => {
+          isCancelled = true;
+          clearTimeout(timer);
+        };
       }
     } else {
       if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
@@ -759,7 +789,7 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
             <audio ref={bgmAudioRef} src="/bgm.mp4" loop preload="auto" />
 
             <button
-              onClick={() => window.open('/admin', '_blank')}
+              onClick={() => window.open(`/admin?ch=${chNum}`, '_blank')}
               style={{
                 padding: '6px 12px',
                 background: '#1e293b',
@@ -921,6 +951,19 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
           >
             {countdown}
           </div>
+        </div>
+      )}
+
+      {/* 3-1. 관리자 일시정지 상태 */}
+      {gameState.status === 'PAUSED' && (
+        <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: '20px' }}>
+          <div style={{ fontSize: isMobile ? '4rem' : '6rem', marginBottom: '12px' }}>⏸️</div>
+          <h2 style={{ fontSize: isMobile ? '1.8rem' : '3rem', fontWeight: 900, color: '#fbbf24', marginBottom: '10px' }}>
+            게임 일시 정지 중
+          </h2>
+          <p style={{ fontSize: isMobile ? '1rem' : '1.4rem', color: '#cbd5e1' }}>
+            관리자가 게임을 재개할 때까지 잠시 기다려주세요.
+          </p>
         </div>
       )}
 

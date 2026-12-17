@@ -101,7 +101,11 @@ export function setupSocketHandlers(
           return;
         }
 
-        const targetChannel = normalizeChannel(data.channel || socket.data.channel);
+        const prevChannel = socket.data.channel as ChannelId | undefined;
+        const targetChannel = normalizeChannel(data.channel || prevChannel);
+        if (prevChannel && prevChannel !== targetChannel) {
+          socket.leave(getChannelRoom(prevChannel));
+        }
         socket.data.channel = targetChannel;
         socket.join(getChannelRoom(targetChannel));
 
@@ -206,15 +210,16 @@ export function setupSocketHandlers(
       }
     });
 
-    // 2-2. 1등 확정 / 무승부 시 대기실 복귀 요청
+    // 2-2. 1등 확정 / 무승부 시 대기실 복귀 요청 (관리자 인증 필수)
     socket.on('game:request_reset', () => {
       try {
-        const { engine } = getClientEngine();
-        if (engine.getState().status === 'GAME_OVER') {
+        const auth = getAuthorizedEngine();
+        if (!auth) return;
+        if (auth.engine.getState().status === 'GAME_OVER') {
           console.log('[Notice] GAME_OVER 상태에서는 클라이언트의 개별 복귀 요청으로 게임을 리셋하지 않습니다.');
           return;
         }
-        engine.requestResetToLobby();
+        auth.engine.requestResetToLobby();
       } catch (err) {
         console.error('[game:request_reset Error]:', err);
       }
@@ -263,7 +268,17 @@ export function setupSocketHandlers(
         const masterPw = database.getMasterPassword();
         const channelPw = database.getChannelPassword(targetChannel);
 
+        const syncAdminChannelRoom = () => {
+          const prevCh = socket.data.channel as ChannelId | undefined;
+          if (prevCh && prevCh !== targetChannel) {
+            socket.leave(getChannelRoom(prevCh));
+          }
+          socket.data.channel = targetChannel;
+          socket.join(getChannelRoom(targetChannel));
+        };
+
         if (password && password === masterPw) {
+          syncAdminChannelRoom();
           socket.data.adminRole = 'MASTER';
           socket.data.allowedChannels = ['ch1', 'ch2', 'ch3', 'ch4', 'ch5'];
           socket.join(SOCKET_ROOM_ADMIN);
@@ -276,6 +291,7 @@ export function setupSocketHandlers(
             });
           }
         } else if (password && password === channelPw) {
+          syncAdminChannelRoom();
           socket.data.adminRole = 'CHANNEL';
           socket.data.allowedChannels = [targetChannel];
           socket.join(SOCKET_ROOM_ADMIN);
@@ -383,6 +399,17 @@ export function setupSocketHandlers(
       } catch (err) {
         console.error('[admin:start_game Error]:', err);
         if (callback) callback({ success: false });
+      }
+    });
+
+    socket.on('admin:next_round', () => {
+      try {
+        const auth = getAuthorizedEngine();
+        if (auth && auth.engine.getState().status === 'ROUND_RESULT') {
+          auth.engine.startNextRound();
+        }
+      } catch (err) {
+        console.error('[admin:next_round Error]:', err);
       }
     });
 
@@ -585,7 +612,22 @@ export function setupSocketHandlers(
       }
     });
 
-    // 5. 관리자 문제은행 관리 (공용 DB)
+    // 5. 관리자 문제은행 관리 (공용 DB, 인증 필수)
+    socket.on('admin:quiz:list', (callback) => {
+      try {
+        const auth = getAuthorizedEngine();
+        if (!auth) {
+          if (callback) callback({ success: false, message: '관리자 인증이 필요합니다.' });
+          return;
+        }
+        const db = auth.engine.getDatabase();
+        if (callback) callback({ success: true, quizzes: db.getQuizzes(false) });
+      } catch (err) {
+        console.error('[admin:quiz:list Error]:', err);
+        if (callback) callback({ success: false, message: '문제 목록 조회 중 오류 발생' });
+      }
+    });
+
     socket.on('admin:quiz:add', (quizData, callback) => {
       try {
         const auth = getAuthorizedEngine();

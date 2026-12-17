@@ -8,7 +8,7 @@ import { setupSocketHandlers } from '../socket';
 import {
   ClientToServerEvents,
   ServerToClientEvents,
-  SOCKET_ROOM_MAIN,
+  getChannelRoom,
   RoundInfo,
   RoundResult
 } from '@quiz/shared';
@@ -27,15 +27,16 @@ async function runIntegratedTest() {
     pingInterval: 5000
   });
 
+  const ch1Room = getChannelRoom('ch1');
   const gameEngine = new GameEngine(db, {
-    emitStateSync: (state) => io.to(SOCKET_ROOM_MAIN).emit('game:state_sync', state),
-    emitPlaySound: (sound) => io.to(SOCKET_ROOM_MAIN).emit('game:play_sound', sound),
-    emitRoundStart: (info) => io.to(SOCKET_ROOM_MAIN).emit('game:round_started', info),
-    emitRoundEnd: (result) => io.to(SOCKET_ROOM_MAIN).emit('game:round_ended', result),
-    emitWinner: (winner, isDraw) => io.to(SOCKET_ROOM_MAIN).emit('game:winner_announced', winner, isDraw),
-    emitStartingCountdown: (sec) => io.to(SOCKET_ROOM_MAIN).emit('game:starting_countdown', sec),
-    emitPlayerAnswered: (token, count, totalAlive) => io.to(SOCKET_ROOM_MAIN).emit('player:answered', { token, answerCount: count, totalAlive })
-  });
+    emitStateSync: (state) => io.to(ch1Room).emit('game:state_sync', state),
+    emitPlaySound: (sound) => io.to(ch1Room).emit('game:play_sound', sound),
+    emitRoundStart: (info) => io.to(ch1Room).emit('game:round_started', info),
+    emitRoundEnd: (result) => io.to(ch1Room).emit('game:round_ended', result),
+    emitWinner: (winner, isDraw) => io.to(ch1Room).emit('game:winner_announced', winner, isDraw),
+    emitStartingCountdown: (sec) => io.to(ch1Room).emit('game:starting_countdown', sec),
+    emitPlayerAnswered: (token, count, totalAlive) => io.to(ch1Room).emit('player:answered', { token, answerCount: count, totalAlive })
+  }, 'ch1');
 
   setupSocketHandlers(io, gameEngine);
 
@@ -81,6 +82,12 @@ async function runIntegratedTest() {
       // 라운드 수신
       client.on('game:round_started', (info: RoundInfo) => {
         if (!bot.isAlive) return;
+        if (info.isReading) {
+          if (bot.id === 1) {
+            setTimeout(() => gameEngine.openOptionsAndStartTimer(), 100);
+          }
+          return;
+        }
         // 100ms ~ 500ms 내 랜덤 답안 제출
         const delay = 100 + Math.random() * 400;
         setTimeout(() => {
@@ -132,10 +139,10 @@ async function runIntegratedTest() {
     bots[0].socket.on('game:winner_announced', checkWinner);
   });
 
-  // [추가 검증] 한게임 종료 후 대기실 복귀 및 2번째 연속 게임 재시작 검증
+  // [추가 검증] 한게임 종료 후 관리자 대기실 복귀 및 2번째 연속 게임 재시작 검증
   console.log(`🔄 [추가 검증] 한게임 종료 후 대기실 복귀 및 다음 게임 연속 진행 테스트...`);
-  const resetSuccess = gameEngine.requestResetToLobby();
-  console.log(`   대기실 리셋 결과: ${resetSuccess}, 현재 상태: ${gameEngine.getState().status}`);
+  gameEngine.resetGame();
+  console.log(`   대기실 리셋 완료, 현재 상태: ${gameEngine.getState().status}`);
   if (gameEngine.getState().status !== 'WAITING') {
     throw new Error('대기실 복귀 실패: 상태가 WAITING이 아닙니다.');
   }
