@@ -49,6 +49,8 @@ export class GameEngine {
   private gameStartedAt?: number;
   private gameEndedAt?: number;
   private lastRoundResult?: RoundResult;
+  private winner?: Player;
+  private isDraw: boolean = false;
   private qrSessionToken: string = '';
 
   // 이벤트 콜백 함수들
@@ -403,6 +405,8 @@ export class GameEngine {
     this.activeQuiz = undefined;
     this.usedQuizIds.clear();
     this.currentGameQuestionIds = [];
+    this.winner = undefined;
+    this.isDraw = false;
     this.gameStartedAt = Date.now();
     this.gameEndedAt = undefined;
 
@@ -576,6 +580,8 @@ export class GameEngine {
       this.currentRoundNumber = 0;
       this.usedQuizIds.clear();
       this.currentGameQuestionIds = [];
+      this.winner = undefined;
+      this.isDraw = false;
       for (const p of this.players.values()) {
         p.isAlive = true;
         p.score = 0;
@@ -799,6 +805,8 @@ export class GameEngine {
   public endGame(winner?: Player, isDraw: boolean = false) {
     this.archiveCurrentGameQuestions();
     this.status = 'GAME_OVER';
+    this.winner = winner;
+    this.isDraw = isDraw;
     this.gameEndedAt = Date.now();
 
     this.clearAllTimers();
@@ -923,6 +931,8 @@ export class GameEngine {
     this.activeQuiz = undefined;
     this.usedQuizIds.clear();
     this.currentGameQuestionIds = [];
+    this.winner = undefined;
+    this.isDraw = false;
     this.gameStartedAt = undefined;
     this.gameEndedAt = undefined;
 
@@ -1041,7 +1051,9 @@ export class GameEngine {
 
   public getState(): GameState {
     const survivors = this.getSurvivors();
-    const winner = this.status === 'GAME_OVER' && survivors.length === 1 ? survivors[0] : undefined;
+    const winner = this.status === 'GAME_OVER'
+      ? (this.winner || (survivors.length === 1 ? survivors[0] : undefined))
+      : undefined;
 
     return {
       channel: this.channel,
@@ -1067,6 +1079,7 @@ export class GameEngine {
         readingDuration: calculateReadingDelay(this.activeQuiz.question)
       } : undefined,
       winner,
+      isDraw: this.status === 'GAME_OVER' ? this.isDraw : undefined,
       lastRoundResult: this.lastRoundResult,
       settings: this.settings,
       gameStartedAt: this.gameStartedAt,

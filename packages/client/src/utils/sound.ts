@@ -31,7 +31,7 @@ class SoundEngine {
       }
     }
     if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume();
+      this.ctx.resume().catch(() => {});
     }
     if (this.ctx && !this.clockTickBuffer && !this.isDecodingClock) {
       this.preloadClockBuffer();

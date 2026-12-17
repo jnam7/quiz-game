@@ -6,15 +6,19 @@ import { TvView } from './views/TvView';
 import { AdminView } from './views/AdminView';
 
 const getInitialChannel = (): ChannelId => {
-  const urlCh = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('ch') : null;
+  if (typeof window === 'undefined') return 'ch1';
+  const urlCh = new URLSearchParams(window.location.search).get('ch');
   if (urlCh) return normalizeChannel(urlCh);
-  try {
-    const raw = typeof window !== 'undefined' ? localStorage.getItem('quiz_player_session') : null;
-    if (raw) {
-      const s = JSON.parse(raw);
-      if (s && s.channel) return normalizeChannel(s.channel);
-    }
-  } catch {}
+  const pathname = window.location.pathname;
+  if (!pathname.startsWith('/tv') && !pathname.startsWith('/admin')) {
+    try {
+      const raw = localStorage.getItem('quiz_player_session');
+      if (raw) {
+        const s = JSON.parse(raw);
+        if (s && s.channel) return normalizeChannel(s.channel);
+      }
+    } catch {}
+  }
   return 'ch1';
 };
 

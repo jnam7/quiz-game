@@ -481,7 +481,7 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
   // 실시간 타이머 계산 및 종료 3초 전 BGM 자동 감쇄(Ducking) / 고출력 아날로그 초침 / 0초 타임오버 버저
   useEffect(() => {
     if (gameState.status === 'IN_ROUND' && roundInfo && roundInfo.serverEndTime) {
-      const interval = setInterval(() => {
+      const updateTimer = () => {
         const remaining = Math.max(0, Math.ceil((roundInfo.serverEndTime - Date.now()) / 1000));
         setSecondsRemaining(remaining);
 
@@ -506,7 +506,10 @@ export const TvView: React.FC<TvViewProps> = ({ gameState, channel }) => {
             soundEngine.play('TIMEOUT');
           }
         }
-      }, 50); // 50ms 주기로 초 단위 전환을 오차 없이 감지하여 정확한 1초 간격 동기화
+      };
+
+      updateTimer();
+      const interval = setInterval(updateTimer, 50); // 50ms 주기로 초 단위 전환을 오차 없이 감지하여 정확한 1초 간격 동기화
       return () => clearInterval(interval);
     } else {
       lastTickSecondRef.current = null;

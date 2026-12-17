@@ -113,8 +113,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
   }, [gameState.status, roundInfo]);
 
   // 1. 로컬 스토리지 세션으로 자동 재접속/상태 복구 및 소켓 재연결 시 자동 재등록
-  const isAttemptingFallbackRef = useRef<boolean>(false);
-
   const restorePlayerSession = () => {
     const session = getStoredSession();
     const savedToken = session?.playerId || getSavedToken();
@@ -124,15 +122,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
     }
 
     setIsReconnecting(true);
-    isAttemptingFallbackRef.current = true;
 
-    // 1. 서버 player:reconnect 호출
+    // 서버 player:reconnect 호출 (세션이 유효할 때만 복원, 만료 시 세션 초기화 후 닉네임 입력 화면 전환)
     socket.emit('player:reconnect', {
       playerId: savedToken,
       channel: currentChannel
     }, (res) => {
       if (res && res.success && res.player) {
-        isAttemptingFallbackRef.current = false;
         setPlayer(res.player);
         setIsReconnecting(false);
         // 답안 선택 복원
@@ -150,36 +146,13 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
         if (currentChannel === 'ch1') localStorage.setItem('quiz_survival_player_token', res.player.token);
         localStorage.setItem('quiz_survival_player_nickname', res.player.nickname);
       } else {
-        // player:reconnect 실패 시 legacy player:join 시도 (이전 토큰으로 복구)
-        const savedNick = session?.nickname || localStorage.getItem('quiz_survival_player_nickname') || '';
-        socket.emit('player:join', { nickname: savedNick, token: savedToken }, (joinRes) => {
-          isAttemptingFallbackRef.current = false;
-          if (joinRes && joinRes.success && joinRes.player) {
-            setPlayer(joinRes.player);
-            setIsReconnecting(false);
-            if (joinRes.player.selectedAnswer !== undefined) {
-              setSelectedOption(joinRes.player.selectedAnswer);
-              setIsSubmitted(true);
-            }
-            const newSession = {
-              playerId: joinRes.player.token,
-              nickname: joinRes.player.nickname,
-              channel: currentChannel
-            };
-            localStorage.setItem(SESSION_KEY, JSON.stringify(newSession));
-            localStorage.setItem(TOKEN_KEY, joinRes.player.token);
-            if (currentChannel === 'ch1') localStorage.setItem('quiz_survival_player_token', joinRes.player.token);
-            localStorage.setItem('quiz_survival_player_nickname', joinRes.player.nickname);
-          } else {
-            // 완전히 만료된 세션인 경우에만 초기화 (현재 채널 세션인 경우에만 삭제)
-            const curSession = getStoredSession();
-            if (curSession) localStorage.removeItem(SESSION_KEY);
-            localStorage.removeItem(TOKEN_KEY);
-            if (currentChannel === 'ch1') localStorage.removeItem('quiz_survival_player_token');
-            setPlayer(null);
-            setIsReconnecting(false);
-          }
-        });
+        // 서버에서 세션이 만료된 경우 localStorage 초기화 후 닉네임 입력 첫 화면으로 전환
+        const curSession = getStoredSession();
+        if (curSession) localStorage.removeItem(SESSION_KEY);
+        localStorage.removeItem(TOKEN_KEY);
+        if (currentChannel === 'ch1') localStorage.removeItem('quiz_survival_player_token');
+        setPlayer(null);
+        setIsReconnecting(false);
       }
     });
   };
@@ -220,7 +193,9 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
   }, []);
 
   useEffect(() => {
-    restorePlayerSession();
+    if (socket.connected) {
+      restorePlayerSession();
+    }
 
     const handleConnect = () => {
       restorePlayerSession();
@@ -309,8 +284,6 @@ export const PlayerView: React.FC<PlayerViewProps> = ({ gameState, channel }) =>
     };
 
     const handleReconnectFailed = () => {
-      // restorePlayerSession 콜백에서 legacy fallback 진행 중일 때는 조기 삭제 방지
-      if (isAttemptingFallbackRef.current) return;
       const curSession = getStoredSession();
       if (curSession) localStorage.removeItem(SESSION_KEY);
       localStorage.removeItem(TOKEN_KEY);
